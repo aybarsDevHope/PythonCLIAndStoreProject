@@ -1,22 +1,38 @@
-import math, logging
-
+import logging
+import math
 
 from flask import Flask, jsonify, request
-from main import load, yeni_id, save, critical_stock_report, total_item_value, tr_lower
-from models import tablolari_olustur
+from pydantic import ValidationError
+
+import crud
+from crud import UrunBulunamadi, VeritabaniHatasi
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    handlers=[logging.StreamHandler(), logging.FileHandler("app.log", encoding="utf-8")],
+    handlers=[logging.StreamHandler(),
+              logging.FileHandler("app.log", encoding="utf-8")],
 )
 
 app = Flask(__name__)
 app.json.ensure_ascii = False
 
 
-def urun_bul(items, urun_id):
-    return next((urun for urun in items if urun["id"] == urun_id), None)
+@app.errorhandler(UrunBulunamadi)
+def bulunamadi(e):
+    return jsonify(hata=str(e)), 404
+
+
+@app.errorhandler(VeritabaniHatasi)
+def veritabani_hatasi(e):
+    return jsonify(hata=str(e)), 503
+
+
+@app.errorhandler(ValidationError)
+def gecersiz_veri(e):
+    ilk = e.errors()[0]
+    alan = ".".join(str(parca) for parca in ilk["loc"])
+    return jsonify(hata=f"Geçersiz değer ({alan}): {ilk['msg']}"), 400
 
 
 def dogrula(data, alanlar):
@@ -29,45 +45,48 @@ def dogrula(data, alanlar):
         return f"Eksik alan(lar): {', '.join(eksik)}"
 
     if "ad" in alanlar:
-        if not isinstance(data["ad"], str) or not data["ad"].strip():
+        ad = data["ad"]
+        if not isinstance(ad, str) or not ad.strip():
             return "ad boş olmayan bir metin olmalı"
+        if len(ad) > 100:
+            return "ad en fazla 100 karakter olabilir"
 
     if "kategori" in alanlar:
-        if not isinstance(data["kategori"], str) or not data["kategori"].strip():
+        kategori = data["kategori"]
+        if not isinstance(kategori, str) or not kategori.strip():
             return "kategori boş olmayan bir metin olmalı"
+        if len(kategori) > 50:
+            return "kategori en fazla 50 karakter olabilir"
 
     if "stok" in alanlar:
-        if not isinstance(data["stok"], int) or isinstance(data["stok"], bool) or data["stok"] < 0:
+        stok = data["stok"]
+        if (not isinstance(stok, int)
+                or isinstance(stok, bool)
+                or stok < 0):
             return "stok 0 veya daha büyük bir tam sayı olmalı"
 
     if "fiyat" in alanlar:
-        if not isinstance(data["fiyat"], (int, float)) or isinstance(data["fiyat"], bool) or data[
-            "fiyat"] <= 0 or not math.isfinite(data["fiyat"]):
+        fiyat = data["fiyat"]
+        if (not isinstance(fiyat, (int, float))
+                or isinstance(fiyat, bool)
+                or not math.isfinite(fiyat)
+                or fiyat <= 0):
             return "fiyat 0'dan büyük bir sayı olmalı"
 
     return None
 
+
 @app.route("/urunler", methods=["GET"])
 def listele():
-    liste = load()
     aranan = request.args.get("q")
-
-    if aranan is None:
-        return jsonify(liste)
-    aranan = tr_lower(aranan)
-    bulunanlar = [urun for urun in liste if aranan in tr_lower(urun["ad"])]
-
-    return jsonify(bulunanlar)
+    urunler = crud.urun_listele(aranan)
+    return jsonify([urun.model_dump() for urun in urunler])
 
 
 @app.route("/urunler/<int:urun_id>", methods=["GET"])
 def belirli_urun_getir(urun_id):
-    liste = load()
-    temp = urun_bul(liste, urun_id)
-    if temp is not None:
-        return jsonify(temp)
-    else:
-        return jsonify(hata="ürün bulunamadı"), 404
+    urun = crud.urun_getir(urun_id)
+    return jsonify(urun.model_dump())
 
 
 @app.route("/urunler", methods=["POST"])
@@ -76,17 +95,8 @@ def urun_ekle():
     hata = dogrula(data, ["ad", "kategori", "stok", "fiyat"])
     if hata:
         return jsonify(hata=hata), 400
-    items = load()
-    yeni_urun = {
-        "id": yeni_id(items),
-        "ad": data["ad"],
-        "kategori": data["kategori"],
-        "stok": data["stok"],
-        "fiyat": data["fiyat"]
-    }
-    items.append(yeni_urun)
-    save(items)
-    return jsonify(yeni_urun), 201
+    urun = crud.urun_ekle(data)
+    return jsonify(urun.model_dump()), 201
 
 
 @app.route("/urunler/<int:urun_id>", methods=["PUT"])
@@ -95,40 +105,28 @@ def urun_guncelle(urun_id):
     hata = dogrula(data, ["stok", "fiyat"])
     if hata:
         return jsonify(hata=hata), 400
-    items = load()
-    temp = urun_bul(items, urun_id)
-    if temp is None:
-        return jsonify(hata=f"{urun_id} numaralı ürün bulunamadı"), 404
-    temp["stok"] = data["stok"]
-    temp["fiyat"] = data["fiyat"]
-    save(items)
-    return jsonify(temp)
+    urun = crud.urun_guncelle(urun_id, data["stok"], data["fiyat"])
+    return jsonify(urun.model_dump())
 
 
 @app.route("/urunler/<int:urun_id>", methods=["DELETE"])
 def urun_sil(urun_id):
-    liste = load()
-    urun = urun_bul(liste, urun_id)
-    if urun is None:
-        return jsonify(hata=f"{urun_id} numaralı ürün bulunamadı"), 404
-    liste.remove(urun)
-    save(liste)
+    crud.urun_sil(urun_id)
     return jsonify(mesaj=f"{urun_id} numaralı ürün silindi")
 
 
 @app.route("/rapor/kritik", methods=["GET"])
 def kritik_rapor():
-    liste = load()
-    return jsonify(critical_stock_report(liste))
+    urunler = crud.kritik_stok_raporu()
+    return jsonify([urun.model_dump() for urun in urunler])
 
 
 @app.route("/rapor/toplam", methods=["GET"])
 def total_rapor():
-    liste = load()
-    toplam = total_item_value(liste)
-    return jsonify(toplam=toplam, mesaj=f"Toplam envanter değeri: {toplam:.2f} TL")
+    toplam = crud.toplam_deger()
+    return jsonify(toplam=toplam,
+                   mesaj=f"Toplam envanter değeri: {toplam:.2f} TL")
 
 
 if __name__ == "__main__":
-    tablolari_olustur()
     app.run(debug=True)

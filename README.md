@@ -1,6 +1,6 @@
 # PythonCLIAndStoreProject
 
-An inventory and stock management program written in Python. You can use it in two ways: as an interactive command-line program, or as a REST API built with Flask. Both use the same JSON file, so your inventory is kept between sessions.
+An inventory and stock management program written in Python. You can use it in two ways: as an interactive command-line program that stores products in a JSON file, or as a REST API built with Flask that stores products in a PostgreSQL database through SQLModel.
 
 > The program's interface and API messages are in Turkish.
 
@@ -23,13 +23,15 @@ Prices can be entered with either a dot or a comma (`12.5` or `12,5`).
 ### REST API
 
 - The same operations over HTTP, with JSON requests and responses
-- **Input validation**: missing fields, wrong types, negative stock and non-positive prices are rejected with a `400` error and a clear message
-- **Consistent errors**: every error is returned as `{"hata": "..."}` with the correct status code (`400` or `404`)
+- **PostgreSQL storage**: products are stored in the `envanter` table, accessed with SQLModel
+- **Input validation**: missing fields, wrong types, overly long text, negative stock and invalid prices are rejected with a `400` error and a clear message
+- **Consistent errors**: every error is returned as `{"hata": "..."}` with the correct status code (`400`, `404`, or `503` when the database can't be reached)
+- **Logging**: added, updated and deleted products and database errors are logged to the console and to `app.log`
 
 ## Requirements
 
 - Python **3.10 or newer** (the program uses `match` statements)
-- [Flask](https://flask.palletsprojects.com/) for the API. The command-line program only uses the Python standard library.
+- For the API: [PostgreSQL](https://www.postgresql.org/), plus the packages in `requirements.txt` ([Flask](https://flask.palletsprojects.com/), [SQLModel](https://sqlmodel.tiangolo.com/), python-dotenv, psycopg2). The command-line program only uses the Python standard library.
 
 ## Installation
 
@@ -39,7 +41,30 @@ cd PythonCLIAndStoreProject
 pip install -r requirements.txt
 ```
 
-On first run, an empty `envanter.json` file is created automatically if it doesn't exist.
+For the command-line program, an empty `envanter.json` file is created automatically on first run if it doesn't exist.
+
+### Database setup (API only)
+
+1. Create a database in PostgreSQL (for example with pgAdmin), e.g. `envanter`.
+2. Create the table by running this in pgAdmin's Query Tool. The table is created here, not by the Python code:
+
+   ```sql
+   CREATE TABLE envanter (
+       id       SERIAL PRIMARY KEY,
+       ad       VARCHAR(100)   NOT NULL,
+       kategori VARCHAR(50)    NOT NULL,
+       stok     INTEGER        NOT NULL CHECK (stok >= 0),
+       fiyat    NUMERIC(10, 2) NOT NULL CHECK (fiyat > 0)
+   );
+   ```
+
+3. Create a `.env` file in the project folder with your connection details:
+
+   ```
+   DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/DATABASE_NAME
+   ```
+
+   `.env` is listed in `.gitignore`, so your password is never committed.
 
 ## Using the command-line program
 
@@ -86,6 +111,8 @@ ID   Ad                   Kategori          Stok      Fiyat   Satır Değeri
 
 ## Using the API
 
+Complete the [database setup](#database-setup-api-only) first, then start the server:
+
 ```bash
 python api.py
 ```
@@ -108,10 +135,14 @@ The server runs at `http://127.0.0.1:5000`.
 
 | Field | Rule | Required for |
 |---|---|---|
-| `ad` | Non-empty text | `POST` |
-| `kategori` | Text | `POST` |
+| `ad` | Non-empty text, at most 100 characters | `POST` |
+| `kategori` | Non-empty text, at most 50 characters | `POST` |
 | `stok` | Whole number, 0 or greater | `POST`, `PUT` |
-| `fiyat` | Number greater than 0 | `POST`, `PUT` |
+| `fiyat` | Number greater than 0, at most 2 decimal places | `POST`, `PUT` |
+
+Search products by name with the `q` parameter, e.g. `GET /urunler?q=kalem`.
+
+Prices are returned as text (for example `"12.50"`) so that no precision is lost.
 
 ### Examples
 
@@ -124,7 +155,7 @@ curl -X POST http://127.0.0.1:5000/urunler \
 ```
 
 ```json
-{"id": 2, "ad": "Silgi", "kategori": "Kırtasiye", "stok": 20, "fiyat": 7.5}
+{"id": 2, "ad": "Silgi", "kategori": "Kırtasiye", "stok": 20, "fiyat": "7.50"}
 ```
 
 **Update stock and price**
@@ -142,7 +173,7 @@ curl http://127.0.0.1:5000/rapor/toplam
 ```
 
 ```json
-{"toplam": 207.5, "mesaj": "Toplam envanter değeri: 207.50 TL"}
+{"toplam": "207.50", "mesaj": "Toplam envanter değeri: 207.50 TL"}
 ```
 
 **Error examples**
@@ -163,7 +194,9 @@ A product that doesn't exist returns `404`:
 
 ## Data format
 
-Products are stored in `envanter.json` as a list:
+The API stores products in the PostgreSQL `envanter` table (see [Database setup](#database-setup-api-only)).
+
+The command-line program stores products in `envanter.json` as a list:
 
 ```json
 [
@@ -181,9 +214,12 @@ Products are stored in `envanter.json` as a list:
 
 ```
 PythonCLIAndStoreProject/
-├── main.py            # Command-line program and shared functions
-├── api.py             # Flask REST API
-├── envanter.json      # Product data
+├── main.py            # Command-line program (JSON storage)
+├── api.py             # Flask REST API: routes, validation, error handlers
+├── crud.py            # Database operations and custom exceptions
+├── models.py          # SQLModel table model and database connection
+├── envanter.json      # Product data for the command-line program
+├── .env               # Database connection (not committed)
 ├── requirements.txt   # Dependencies
 └── README.md
 ```

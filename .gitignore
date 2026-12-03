@@ -5,14 +5,17 @@
 __pycache__/
 *.pyc
 
-# Bozuk dosya yedeği
+# CLI'ın veri dosyası
 envanter.json
 
-#Database Şifre Koruması
+# Bozuk dosya yedeği
+envanter_bozuk*.json
+
+# Database şifre koruması
 .env
 
 # Sanal ortam
 .venv/
 
-# Bozuk dosya yedeği
-envanter_bozuk*.json
+# Log dosyaları
+*.log

@@ -1,14 +1,22 @@
 import logging
-from sqlmodel import Session, select
-
-from models import engine, envanter
 from contextlib import contextmanager
+from decimal import Decimal
+
 from sqlalchemy.exc import OperationalError
+from sqlmodel import Session, func, select
+
+from models import Envanter, engine
 
 logger = logging.getLogger(__name__)
 
+KRITIK_STOK_ESIGI = 5
+
 
 class VeritabaniHatasi(Exception):
+    pass
+
+
+class UrunBulunamadi(Exception):
     pass
 
 
@@ -22,34 +30,30 @@ def oturum():
         raise VeritabaniHatasi("Veritabanına bağlanılamadı") from e
 
 
-# CRUD
-# SELECT, veritabanında olamayan bir şey için exception,sql hatası dönmesin belirli hata dönsün,
-# logger kullanalım,veritabanı bağlantısı için exception, hata alırsak ai,
-
-class UrunBulunamadi(Exception):
-    pass
-
-
 def urun_getir(urun_id):
-    with Session(engine) as session:
-        urun = session.get(envanter, urun_id)
+    with oturum() as session:
+        urun = session.get(Envanter, urun_id)
         if urun is None:
             raise UrunBulunamadi(f"{urun_id} numaralı ürün bulunamadı")
         return urun
 
 
 def urun_listele(aranan=None):
-    with Session(engine) as session:
-        sorgu = select(envanter)
-        if aranan is not None:
-            sorgu = sorgu.where(envanter.ad.icontains(aranan))
-        result = session.exec(sorgu).all()
-        return result
+    with oturum() as session:
+        sorgu = select(Envanter)
+        if aranan:
+            sorgu = sorgu.where(Envanter.ad.icontains(aranan))
+        return session.exec(sorgu).all()
 
 
 def urun_ekle(data):
-    urun = envanter.model_validate(data)
-    with Session(engine) as session:
+    urun = Envanter.model_validate({
+        "ad": data["ad"],
+        "kategori": data["kategori"],
+        "stok": data["stok"],
+        "fiyat": data["fiyat"],
+    })
+    with oturum() as session:
         session.add(urun)
         session.commit()
         session.refresh(urun)
@@ -58,21 +62,23 @@ def urun_ekle(data):
 
 
 def urun_sil(urun_id):
-    with Session(engine) as session:
-        urun = session.get(envanter, urun_id)
+    with oturum() as session:
+        urun = session.get(Envanter, urun_id)
         if urun is None:
             raise UrunBulunamadi(f"{urun_id} numaralı ürün bulunamadı")
         session.delete(urun)
         session.commit()
-        logger.info("Ürün Silindi: id=%s", urun.id)
+        logger.info("Ürün Silindi: id=%s", urun_id)
         return True
 
 
 def urun_guncelle(urun_id, stok, fiyat):
-    with Session(engine) as session:
-        urun = session.get(envanter, urun_id)
+    with oturum() as session:
+        urun = session.get(Envanter, urun_id)
         if urun is None:
             raise UrunBulunamadi(f"{urun_id} numaralı ürün bulunamadı")
+        Envanter.model_validate(
+            {**urun.model_dump(), "stok": stok, "fiyat": fiyat})
         urun.stok = stok
         urun.fiyat = fiyat
         session.add(urun)
@@ -80,3 +86,16 @@ def urun_guncelle(urun_id, stok, fiyat):
         session.refresh(urun)
         logger.info("Ürün Güncellendi: id=%s", urun.id)
         return urun
+
+
+def kritik_stok_raporu():
+    with oturum() as session:
+        sorgu = select(Envanter).where(Envanter.stok < KRITIK_STOK_ESIGI)
+        return session.exec(sorgu).all()
+
+
+def toplam_deger():
+    with oturum() as session:
+        sorgu = select(func.sum(Envanter.stok * Envanter.fiyat))
+        toplam = session.exec(sorgu).one()
+        return toplam if toplam is not None else Decimal("0")
