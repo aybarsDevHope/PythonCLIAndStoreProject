@@ -114,7 +114,7 @@ ID   Ad                   Kategori          Stok      Fiyat   Satır Değeri
 Complete the [database setup](#database-setup-api-only) first, then start the server:
 
 ```bash
-python api.py
+python app.py
 ```
 
 The server runs at `http://127.0.0.1:5000`.

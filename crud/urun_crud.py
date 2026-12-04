@@ -1,62 +1,44 @@
 import logging
-from contextlib import contextmanager
 from decimal import Decimal
 
-from sqlalchemy.exc import OperationalError
-from sqlmodel import Session, func, select
+from sqlalchemy.orm import selectinload
+from sqlmodel import func, select
 
-from models import Envanter, engine
+from crud.ortak import KategoriBulunamadi, UrunBulunamadi, kaydet, oturum
+from models import Envanter
 
 logger = logging.getLogger(__name__)
 
 KRITIK_STOK_ESIGI = 5
 
 
-class VeritabaniHatasi(Exception):
-    pass
-
-
-class UrunBulunamadi(Exception):
-    pass
-
-
-@contextmanager
-def oturum():
-    try:
-        with Session(engine) as session:
-            yield session
-    except OperationalError as e:
-        logger.exception("Veritabanı bağlantı hatası: %s", e.orig)
-        raise VeritabaniHatasi("Veritabanına bağlanılamadı") from e
-
-
 def urun_getir(urun_id):
     with oturum() as session:
-        urun = session.get(Envanter, urun_id)
+        urun = session.get(Envanter, urun_id, options=[(selectinload(Envanter.kategori))]) # type: ignore[arg-type]
         if urun is None:
             raise UrunBulunamadi(f"{urun_id} numaralı ürün bulunamadı")
         return urun
 
 
-def urun_listele(aranan=None):
+def urun_listele(aranan=None, kategori_id=None):
     with oturum() as session:
-        sorgu = select(Envanter)
+        sorgu = select(Envanter).options(selectinload(Envanter.kategori)) # type: ignore[arg-type]
         if aranan:
             sorgu = sorgu.where(Envanter.ad.icontains(aranan))
+        if kategori_id is not None:
+            sorgu = sorgu.where(Envanter.kategori_id == kategori_id)
         return session.exec(sorgu).all()
 
 
 def urun_ekle(data):
     urun = Envanter.model_validate({
         "ad": data["ad"],
-        "kategori": data["kategori"],
+        "kategori_id": data.get("kategori_id"),
         "stok": data["stok"],
         "fiyat": data["fiyat"],
     })
     with oturum() as session:
-        session.add(urun)
-        session.commit()
-        session.refresh(urun)
+        kaydet(session, urun, f"{urun.kategori_id} numaralı kategori bulunamadı")
         logger.info("Ürün Eklendi: id=%s", urun.id)
         return urun
 
@@ -81,9 +63,7 @@ def urun_guncelle(urun_id, stok, fiyat):
             {**urun.model_dump(), "stok": stok, "fiyat": fiyat})
         urun.stok = stok
         urun.fiyat = fiyat
-        session.add(urun)
-        session.commit()
-        session.refresh(urun)
+        kaydet(session, urun)
         logger.info("Ürün Güncellendi: id=%s", urun.id)
         return urun
 
